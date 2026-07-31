@@ -3,6 +3,7 @@ import 'dart:developer';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ar_furniture/widgets/itemListView.dart';
 import 'package:flutter/material.dart';
 import 'package:arkit_plugin/arkit_plugin.dart';
 import 'package:arcore_flutter_plus/arcore_flutter_plus.dart';
@@ -19,6 +20,9 @@ class ARViewScreen extends StatefulWidget {
 }
 
 class _ARViewScreenState extends State<ARViewScreen> {
+  // Current Item
+  late String currentItemImg;
+
   // iOS
   ARKitController? arKitController;
   ARKitNode? boxNode;
@@ -29,6 +33,12 @@ class _ARViewScreenState extends State<ARViewScreen> {
 
   bool isFirst = true;
   vector.Vector3? _initialScale;
+
+  @override
+  void initState() {
+    super.initState();
+    currentItemImg = widget.itemImg;
+  }
 
   // iOS Handlers
   void whenARKitViewCreated(ARKitController controller) {
@@ -99,7 +109,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
     );
     final material = ARKitMaterial(
       lightingModelName: ARKitLightingModel.lambert,
-      diffuse: ARKitMaterialProperty.image(widget.itemImg),
+      diffuse: ARKitMaterialProperty.image(currentItemImg),
     );
 
     if (isFirst) {
@@ -126,7 +136,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
       final position = hit.pose.translation;
 
       if (isFirst) {
-        final ByteData data = await rootBundle.load(widget.itemImg);
+        final ByteData data = await rootBundle.load(currentItemImg);
         final Uint8List bytes = data.buffer.asUint8List();
 
         final arCoreImage = ArCoreImage(
@@ -152,71 +162,140 @@ class _ARViewScreenState extends State<ARViewScreen> {
     }
   }
 
+  void _showItemList() {
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return Container(
+          height: MediaQuery.of(context).size.height * 0.6,
+          child: ItemListView(
+            onItemSelected: (item) {
+              Navigator.pop(context);
+              _updateItem(item.pic);
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _updateItem(String newImg) async {
+    setState(() {
+      currentItemImg = newImg;
+    });
+
+    if (!isFirst) {
+      if (Platform.isIOS && arKitController != null && boxNode != null) {
+        final material = ARKitMaterial(
+          lightingModelName: ARKitLightingModel.lambert,
+          diffuse: ARKitMaterialProperty.image(currentItemImg),
+        );
+        // We use the update method to change the materials of the existing node
+        arKitController!.update(boxNode!.name, materials: [material]);
+      } else if (Platform.isAndroid && arCoreController != null && arCoreNode != null) {
+        // For Android, arcore_flutter_plus doesn't support updating the image of an existing node.
+        // We need to remove the old node and add a new one at the same position.
+        final position = arCoreNode!.position?.value ?? vector.Vector3.zero();
+        final rotation = arCoreNode!.rotation?.value ?? vector.Vector4.zero();
+        final name = arCoreNode!.name;
+
+        if (name != null) {
+          await arCoreController!.removeNode(nodeName: name);
+        }
+
+        final ByteData data = await rootBundle.load(currentItemImg);
+        final Uint8List bytes = data.buffer.asUint8List();
+
+        final arCoreImage = ArCoreImage(
+          bytes: bytes,
+          width: 50,
+          height: 50,
+        );
+
+        final newNode = ArCoreNode(
+          image: arCoreImage,
+          position: position,
+          rotation: rotation,
+        );
+
+        await arCoreController!.addArCoreNodeWithAnchor(newNode);
+        arCoreNode = newNode;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Preserve the original logic of resetting isFirst on each build, 
-    // though usually this should be in initState.
-    isFirst = true;
-
     return Scaffold(
-      appBar: AppBar(title: const Text('AR Furniture')),
+      appBar: AppBar(
+        title: const Text('AR Furniture'),
+        actions: [
+          IconButton(
+            onPressed: _showItemList,
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
       body: Platform.isAndroid
           ? ArCoreView(
               onArCoreViewCreated: _onArCoreViewCreated,
               enableTapRecognizer: true,
             )
-            : LayoutBuilder(
-                builder: (context, constraints) {
-                  return GestureDetector(
-                    onScaleStart: (details) {
-                      if (boxNode != null) {
-                        _initialScale = boxNode!.scale;
-                      }
-                    },
-                    onScaleUpdate: (details) {
-                      if (boxNode != null && arKitController != null) {
-                        if (details.pointerCount == 1) {
-                          final x =
-                              details.localFocalPoint.dx / constraints.maxWidth;
-                          final y =
-                              details.localFocalPoint.dy / constraints.maxHeight;
-                          arKitController!
-                              .performHitTest(x: x, y: y)
-                              .then((results) {
-                            final featurePoint = results
-                                .cast<ARKitTestResult?>()
-                                .firstWhere(
-                                  (r) =>
-                                      r?.type ==
-                                      ARKitHitTestResultType.featurePoint,
-                                  orElse: () => null,
-                                );
-                            if (featurePoint != null) {
-                              final position = vector.Vector3(
-                                featurePoint.worldTransform.getColumn(3).x,
-                                featurePoint.worldTransform.getColumn(3).y,
-                                featurePoint.worldTransform.getColumn(3).z,
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                return GestureDetector(
+                  onScaleStart: (details) {
+                    if (boxNode != null) {
+                      _initialScale = boxNode!.scale;
+                    }
+                  },
+                  onScaleUpdate: (details) {
+                    if (boxNode != null && arKitController != null) {
+                      if (details.pointerCount == 1) {
+                        final x =
+                            details.localFocalPoint.dx / constraints.maxWidth;
+                        final y =
+                            details.localFocalPoint.dy / constraints.maxHeight;
+                        arKitController!
+                            .performHitTest(x: x, y: y)
+                            .then((results) {
+                          final featurePoint = results
+                              .cast<ARKitTestResult?>()
+                              .firstWhere(
+                                (r) =>
+                                    r?.type ==
+                                    ARKitHitTestResultType.featurePoint,
+                                orElse: () => null,
                               );
-                              boxNode!.position = position;
-                            }
-                          });
-                        } else if (details.pointerCount == 2 &&
-                            _initialScale != null) {
-                          boxNode!.scale = _initialScale! * details.scale;
-                        }
+                          if (featurePoint != null) {
+                            final position = vector.Vector3(
+                              featurePoint.worldTransform.getColumn(3).x,
+                              featurePoint.worldTransform.getColumn(3).y,
+                              featurePoint.worldTransform.getColumn(3).z,
+                            );
+                            boxNode!.position = position;
+                          }
+                        });
+                      } else if (details.pointerCount == 2 &&
+                          _initialScale != null) {
+                        boxNode!.scale = _initialScale! * details.scale;
                       }
-                    },
-                    child: ARKitSceneView(
-                      onARKitViewCreated: whenARKitViewCreated,
-                      enablePinchRecognizer: false,
-                      enablePanRecognizer: true,
-                      enableTapRecognizer: true,
-                      enableRotationRecognizer: true,
-                      //showFeaturePoints: true,
-                    ),
-                  );
-                },
-              ),
+                    }
+                  },
+                  child: ARKitSceneView(
+                    onARKitViewCreated: whenARKitViewCreated,
+                    enablePinchRecognizer: false,
+                    enablePanRecognizer: true,
+                    enableTapRecognizer: true,
+                    enableRotationRecognizer: true,
+                    //showFeaturePoints: true,
+                  ),
+                );
+              },
+            ),
     );
   }
 
