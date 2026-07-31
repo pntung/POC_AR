@@ -25,13 +25,13 @@ class _ARViewScreenState extends State<ARViewScreen> {
 
   // iOS
   ARKitController? arKitController;
-  ARKitNode? boxNode;
+  Map<String, ARKitNode> nodes = {};
 
   // Android
   ArCoreController? arCoreController;
-  ArCoreNode? arCoreNode;
+  Map<String, ArCoreNode> arCoreNodes = {};
+  String? selectedNodeName;
 
-  bool isFirst = true;
   vector.Vector3? _initialScale;
 
   @override
@@ -52,43 +52,39 @@ class _ARViewScreenState extends State<ARViewScreen> {
   }
 
   void _onPinchHandler(List<ARKitNodePinchResult> pinch) {
-    final pinchNode = pinch.firstWhere((e) => e.nodeName == boxNode?.name);
-    if (pinchNode != null) {
-      final scale = vector.Vector3.all(pinchNode.scale);
-      boxNode?.scale = scale;
-    }
-  }
-
-  void _handleAddAnchor(ARKitAnchor anchor) {
-    if (anchor is! ARKitBodyAnchor) {
-      return;
+    for (final p in pinch) {
+      final node = nodes[p.nodeName];
+      if (node != null) {
+        node.scale = vector.Vector3.all(p.scale);
+      }
     }
   }
 
   void _onRotationHandler(List<ARKitNodeRotationResult> rotation) {
-    final rotationNode = rotation.firstWhere((e) => e.nodeName == boxNode?.name);
-    if (rotationNode != null) {
-      final newRotation = boxNode?.eulerAngles ??
-          vector.Vector3.zero() + vector.Vector3.all(rotationNode.rotation);
-      boxNode?.eulerAngles = newRotation;
-    }
-  }
-
-  void _handleUpdateAnchor(ARKitAnchor anchor) {
-    if (anchor is ARKitBodyAnchor && mounted) {
-      final transform = anchor.skeleton.modelTransformsFor(ARKitSkeletonJointName.leftHand)!;
-      final position = vector.Vector3(transform.getColumn(3).x,
-          transform.getColumn(3).y, transform.getColumn(3).z);
-      boxNode?.position = position;
+    for (final r in rotation) {
+      final node = nodes[r.nodeName];
+      if (node != null) {
+        // Apply rotation to the specific node
+        final newRotation = node.eulerAngles + vector.Vector3(0, r.rotation, 0);
+        node.eulerAngles = newRotation;
+      }
     }
   }
 
   void _onPanHandler(List<ARKitNodePanResult> pan) {
-    final panNode = pan.firstWhere((e) => e.nodeName == boxNode?.name);
-    if (panNode != null) {
-      final old = boxNode?.eulerAngles;
-      final newAngleX = panNode.translation.x * math.pi / 180;
-      boxNode?.eulerAngles = vector.Vector3(newAngleX, old?.y ?? 0, old?.z ?? 0);
+    for (final p in pan) {
+      final node = nodes[p.nodeName];
+      if (node != null) {
+        // Basic translation based on pan
+        // Vector2 translation has x and y. 
+        // We map y to the z-axis (depth) for movement in AR space.
+        final oldPos = node.position;
+        node.position = vector.Vector3(
+          oldPos.x + p.translation.x * 0.01,
+          oldPos.y,
+          oldPos.z + p.translation.y * 0.01,
+        );
+      }
     }
   }
 
@@ -112,22 +108,36 @@ class _ARViewScreenState extends State<ARViewScreen> {
       diffuse: ARKitMaterialProperty.image(currentItemImg),
     );
 
-    if (isFirst) {
-      final box = ARKitBox(
-          materials: [material], width: 0.5, height: 0.5, length: 0);
-      final node = ARKitNode(geometry: box, position: position);
-      boxNode = node;
-      arKitController!.add(node);
-      isFirst = false;
-    } else {
-      boxNode?.position = position;
+    final box = ARKitBox(
+        materials: [material], width: 0.5, height: 0.5, length: 0);
+    final node = ARKitNode(geometry: box, position: position);
+    
+    nodes[node.name] = node;
+    arKitController!.add(node);
+  }
+
+  void _handleAddAnchor(ARKitAnchor anchor) {
+    if (anchor is! ARKitBodyAnchor) {
+      return;
     }
+  }
+
+  void _handleUpdateAnchor(ARKitAnchor anchor) {
+    // This previously updated boxNode (the only node). 
+    // For multi-node, we might want to skip auto-updating position to hand anchors 
+    // unless a specific node is "attached" to the body.
   }
 
   // Android Handlers
   void _onArCoreViewCreated(ArCoreController controller) {
     arCoreController = controller;
     arCoreController!.onPlaneTap = _handleOnPlaneTap;
+    arCoreController!.onNodeTap = (name) {
+      setState(() {
+        selectedNodeName = name;
+      });
+      log('Selected node: $name');
+    };
   }
 
   Future<void> _handleOnPlaneTap(List<ArCoreHitTestResult> hits) async {
@@ -135,29 +145,25 @@ class _ARViewScreenState extends State<ARViewScreen> {
       final hit = hits.first;
       final position = hit.pose.translation;
 
-      if (isFirst) {
-        final ByteData data = await rootBundle.load(currentItemImg);
-        final Uint8List bytes = data.buffer.asUint8List();
+      final ByteData data = await rootBundle.load(currentItemImg);
+      final Uint8List bytes = data.buffer.asUint8List();
 
-        final arCoreImage = ArCoreImage(
-          bytes: bytes,
-          width: 50, // 50cm = 0.5m
-          height: 50,
-        );
+      final arCoreImage = ArCoreImage(
+        bytes: bytes,
+        width: 50, // 50cm = 0.5m
+        height: 50,
+      );
 
-        final node = ArCoreNode(
-          image: arCoreImage,
-          position: position,
-          rotation: hit.pose.rotation,
-        );
+      final node = ArCoreNode(
+        image: arCoreImage,
+        position: position,
+        rotation: hit.pose.rotation,
+      );
 
-        arCoreController!.addArCoreNodeWithAnchor(node);
-        arCoreNode = node;
-        isFirst = false;
-      } else {
-        // NOTE: arcore_flutter_plus: 1.0.2 does not support manual hitTest for drag-to-move.
-        // We use onPlaneTap to reposition the object on Android.
-        arCoreNode?.position?.value = position;
+      arCoreController!.addArCoreNodeWithAnchor(node);
+      if (node.name != null) {
+        arCoreNodes[node.name!] = node;
+        selectedNodeName = node.name;
       }
     }
   }
@@ -186,45 +192,8 @@ class _ARViewScreenState extends State<ARViewScreen> {
     setState(() {
       currentItemImg = newImg;
     });
-
-    if (!isFirst) {
-      if (Platform.isIOS && arKitController != null && boxNode != null) {
-        final material = ARKitMaterial(
-          lightingModelName: ARKitLightingModel.lambert,
-          diffuse: ARKitMaterialProperty.image(currentItemImg),
-        );
-        // We use the update method to change the materials of the existing node
-        arKitController!.update(boxNode!.name, materials: [material]);
-      } else if (Platform.isAndroid && arCoreController != null && arCoreNode != null) {
-        // For Android, arcore_flutter_plus doesn't support updating the image of an existing node.
-        // We need to remove the old node and add a new one at the same position.
-        final position = arCoreNode!.position?.value ?? vector.Vector3.zero();
-        final rotation = arCoreNode!.rotation?.value ?? vector.Vector4.zero();
-        final name = arCoreNode!.name;
-
-        if (name != null) {
-          await arCoreController!.removeNode(nodeName: name);
-        }
-
-        final ByteData data = await rootBundle.load(currentItemImg);
-        final Uint8List bytes = data.buffer.asUint8List();
-
-        final arCoreImage = ArCoreImage(
-          bytes: bytes,
-          width: 50,
-          height: 50,
-        );
-
-        final newNode = ArCoreNode(
-          image: arCoreImage,
-          position: position,
-          rotation: rotation,
-        );
-
-        await arCoreController!.addArCoreNodeWithAnchor(newNode);
-        arCoreNode = newNode;
-      }
-    }
+    // In multi-node mode, selecting a new item just changes what will be placed NEXT.
+    // We don't update existing nodes here to allow different windows to coexist.
   }
 
   @override
@@ -244,60 +213,17 @@ class _ARViewScreenState extends State<ARViewScreen> {
               onArCoreViewCreated: _onArCoreViewCreated,
               enableTapRecognizer: true,
             )
-          : LayoutBuilder(
-              builder: (context, constraints) {
-                return GestureDetector(
-                  onScaleStart: (details) {
-                    if (boxNode != null) {
-                      _initialScale = boxNode!.scale;
-                    }
-                  },
-                  onScaleUpdate: (details) {
-                    if (boxNode != null && arKitController != null) {
-                      if (details.pointerCount == 1) {
-                        final x =
-                            details.localFocalPoint.dx / constraints.maxWidth;
-                        final y =
-                            details.localFocalPoint.dy / constraints.maxHeight;
-                        arKitController!
-                            .performHitTest(x: x, y: y)
-                            .then((results) {
-                          final featurePoint = results
-                              .cast<ARKitTestResult?>()
-                              .firstWhere(
-                                (r) =>
-                                    r?.type ==
-                                    ARKitHitTestResultType.featurePoint,
-                                orElse: () => null,
-                              );
-                          if (featurePoint != null) {
-                            final position = vector.Vector3(
-                              featurePoint.worldTransform.getColumn(3).x,
-                              featurePoint.worldTransform.getColumn(3).y,
-                              featurePoint.worldTransform.getColumn(3).z,
-                            );
-                            boxNode!.position = position;
-                          }
-                        });
-                      } else if (details.pointerCount == 2 &&
-                          _initialScale != null) {
-                        boxNode!.scale = _initialScale! * details.scale;
-                      }
-                    }
-                  },
-                  child: ARKitSceneView(
-                    onARKitViewCreated: whenARKitViewCreated,
-                    enablePinchRecognizer: false,
-                    enablePanRecognizer: true,
-                    enableTapRecognizer: true,
-                    enableRotationRecognizer: true,
-                    //showFeaturePoints: true,
-                  ),
-                );
-              },
+          : ARKitSceneView(
+              onARKitViewCreated: whenARKitViewCreated,
+              enablePinchRecognizer: true,
+              //enablePanRecognizer: true,
+              enableTapRecognizer: true,
+              //enableRotationRecognizer: true,
+              //showFeaturePoints: true,
             ),
     );
   }
+
 
   @override
   void dispose() {
