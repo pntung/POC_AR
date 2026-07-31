@@ -216,7 +216,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
           : ARKitSceneView(
               onARKitViewCreated: whenARKitViewCreated,
               enablePinchRecognizer: true,
-              //enablePanRecognizer: true,
+              enablePanRecognizer: true,
               enableTapRecognizer: true,
               //enableRotationRecognizer: true,
               //showFeaturePoints: true,
