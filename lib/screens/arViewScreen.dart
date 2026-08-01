@@ -80,9 +80,9 @@ class _ARViewScreenState extends State<ARViewScreen> {
         // We map y to the z-axis (depth) for movement in AR space.
         final oldPos = node.position;
         node.position = vector.Vector3(
-          oldPos.x + p.translation.x * 0.01,
-          oldPos.y,
-          oldPos.z + p.translation.y * 0.01,
+          oldPos.x + p.translation.x * 0.0001,
+          oldPos.y - p.translation.y * 0.0001,
+          oldPos.z ,
         );
       }
     }
@@ -218,7 +218,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
               enablePinchRecognizer: true,
               enablePanRecognizer: true,
               enableTapRecognizer: true,
-              //enableRotationRecognizer: true,
+              enableRotationRecognizer: false,
               //showFeaturePoints: true,
             ),
     );
