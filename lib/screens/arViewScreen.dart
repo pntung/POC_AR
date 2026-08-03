@@ -22,6 +22,7 @@ class ARViewScreen extends StatefulWidget {
 class _ARViewScreenState extends State<ARViewScreen> {
   // Current Item
   late String currentItemImg;
+  bool _canPlace = true;
 
   // iOS
   ARKitController? arKitController;
@@ -49,6 +50,42 @@ class _ARViewScreenState extends State<ARViewScreen> {
     arKitController!.onNodeRotation = (rotation) => _onRotationHandler(rotation);
     arKitController!.onAddNodeForAnchor = _handleAddAnchor;
     arKitController!.onUpdateNodeForAnchor = _handleUpdateAnchor;
+  }
+
+  void _handleLongPressIOS(LongPressStartDetails details, BoxConstraints constraints) async {
+    if (arKitController == null || nodes.isEmpty) return;
+
+    final tapX = details.localPosition.dx;
+    final tapY = details.localPosition.dy;
+
+    String? closestNodeName;
+    double minDistance = double.infinity;
+
+    // Use a copy of keys to avoid concurrent modification if needed, 
+    // though here we only remove after the loop.
+    final nodeEntries = nodes.entries.toList();
+
+    for (final entry in nodeEntries) {
+      final nodePos = entry.value.position;
+      final projected = await arKitController!.projectPoint(nodePos);
+
+      if (projected != null) {
+        // Calculate distance between tap and projected node position in screen space
+        final dist = math.sqrt(math.pow(projected.x - tapX, 2) + math.pow(projected.y - tapY, 2));
+        
+        // 100 pixel threshold is reasonable for a window-sized object
+        if (dist < minDistance && dist < 150) { 
+          minDistance = dist;
+          closestNodeName = entry.key;
+        }
+      }
+    }
+
+    if (closestNodeName != null) {
+      arKitController!.remove(closestNodeName);
+      nodes.remove(closestNodeName);
+      log('Removed node: $closestNodeName via long press');
+    }
   }
 
   void _onPinchHandler(List<ARKitNodePinchResult> pinch) {
@@ -89,6 +126,8 @@ class _ARViewScreenState extends State<ARViewScreen> {
   }
 
   void _onARTap(List<ARKitTestResult> ar) {
+    if (!_canPlace) return;
+
     final point = ar.firstWhere(
       (o) => o.type == ARKitHitTestResultType.featurePoint,
     );
@@ -114,6 +153,10 @@ class _ARViewScreenState extends State<ARViewScreen> {
     
     nodes[node.name] = node;
     arKitController!.add(node);
+    
+    setState(() {
+      _canPlace = false;
+    });
   }
 
   void _handleAddAnchor(ARKitAnchor anchor) {
@@ -133,14 +176,29 @@ class _ARViewScreenState extends State<ARViewScreen> {
     arCoreController = controller;
     arCoreController!.onPlaneTap = _handleOnPlaneTap;
     arCoreController!.onNodeTap = (name) {
-      setState(() {
-        selectedNodeName = name;
-      });
-      log('Selected node: $name');
+      if (arCoreNodes.containsKey(name)) {
+        setState(() {
+          selectedNodeName = name;
+        });
+        log('Selected node: $name');
+      }
     };
   }
 
+  void _handleLongPressAndroid() {
+    if (selectedNodeName != null) {
+      arCoreController?.removeNode(nodeName: selectedNodeName!);
+      arCoreNodes.remove(selectedNodeName);
+      log('Removed node: $selectedNodeName');
+      setState(() {
+        selectedNodeName = null;
+      });
+    }
+  }
+
   Future<void> _handleOnPlaneTap(List<ArCoreHitTestResult> hits) async {
+    if (!_canPlace) return;
+
     if (hits.isNotEmpty) {
       final hit = hits.first;
       final position = hit.pose.translation;
@@ -164,6 +222,9 @@ class _ARViewScreenState extends State<ARViewScreen> {
       if (node.name != null) {
         arCoreNodes[node.name!] = node;
         selectedNodeName = node.name;
+        setState(() {
+          _canPlace = false;
+        });
       }
     }
   }
@@ -191,9 +252,8 @@ class _ARViewScreenState extends State<ARViewScreen> {
   Future<void> _updateItem(String newImg) async {
     setState(() {
       currentItemImg = newImg;
+      _canPlace = true;
     });
-    // In multi-node mode, selecting a new item just changes what will be placed NEXT.
-    // We don't update existing nodes here to allow different windows to coexist.
   }
 
   @override
@@ -209,20 +269,31 @@ class _ARViewScreenState extends State<ARViewScreen> {
         ],
       ),
       body: Platform.isAndroid
-          ? ArCoreView(
-              onArCoreViewCreated: _onArCoreViewCreated,
-              enableTapRecognizer: true,
+          ? GestureDetector(
+              onLongPress: _handleLongPressAndroid,
+              child: ArCoreView(
+                onArCoreViewCreated: _onArCoreViewCreated,
+                enableTapRecognizer: true,
+              ),
             )
-          : ARKitSceneView(
-              onARKitViewCreated: whenARKitViewCreated,
-              enablePinchRecognizer: true,
-              enablePanRecognizer: true,
-              enableTapRecognizer: true,
-              enableRotationRecognizer: false,
-              //showFeaturePoints: true,
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                return GestureDetector(
+                  onLongPressStart: (details) => _handleLongPressIOS(details, constraints),
+                  child: ARKitSceneView(
+                    onARKitViewCreated: whenARKitViewCreated,
+                    enablePinchRecognizer: true,
+                    enablePanRecognizer: true,
+                    enableTapRecognizer: true,
+                    enableRotationRecognizer: false,
+                    //showFeaturePoints: true,
+                  ),
+                );
+              },
             ),
     );
   }
+
 
 
   @override
