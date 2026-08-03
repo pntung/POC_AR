@@ -10,6 +10,8 @@ import 'package:arcore_flutter_plus/arcore_flutter_plus.dart';
 import 'package:vector_math/vector_math_64.dart' as vector;
 import 'package:flutter/services.dart';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 
 class ARViewScreen extends StatefulWidget {
   final String itemImg;
@@ -23,6 +25,9 @@ class _ARViewScreenState extends State<ARViewScreen> {
   // Current Item
   late String currentItemImg;
   bool _canPlace = true;
+  double _imgWidth = 1.0;
+  double _imgHeight = 1.0;
+
 
   // iOS
   ARKitController? arKitController;
@@ -39,9 +44,21 @@ class _ARViewScreenState extends State<ARViewScreen> {
   void initState() {
     super.initState();
     currentItemImg = widget.itemImg;
+    _updateItemDimensions(currentItemImg);
   }
 
-  // iOS Handlers
+Future<void> _updateItemDimensions(String assetPath) async {
+  final ByteData data = await rootBundle.load(assetPath);
+  final Uint8List bytes = data.buffer.asUint8List();
+  final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+  final ui.FrameInfo fi = await codec.getNextFrame();
+  setState(() {
+    _imgWidth = fi.image.width.toDouble();
+    _imgHeight = fi.image.height.toDouble();
+  });
+}
+
+// iOS Handlers
   void whenARKitViewCreated(ARKitController controller) {
     arKitController = controller;
     arKitController!.onARTap = _onARTap;
@@ -147,8 +164,14 @@ class _ARViewScreenState extends State<ARViewScreen> {
       diffuse: ARKitMaterialProperty.image(currentItemImg),
     );
 
+    // Initial size: 0.2m (20cm) base width
+    final double aspectRatio = _imgHeight / _imgWidth;
+    final double boxWidth = 0.2;
+    final double boxHeight = 0.2 * aspectRatio;
+
+
     final box = ARKitBox(
-        materials: [material], width: 0.5, height: 0.5, length: 0);
+        materials: [material], width: boxWidth, height: boxHeight, length: 0);
     final node = ARKitNode(geometry: box, position: position);
     
     nodes[node.name] = node;
@@ -208,8 +231,8 @@ class _ARViewScreenState extends State<ARViewScreen> {
 
       final arCoreImage = ArCoreImage(
         bytes: bytes,
-        width: 50, // 50cm = 0.5m
-        height: 50,
+        width: 20, // 20cm base width
+        height: (20 * (_imgHeight / _imgWidth)).toInt(),
       );
 
       final node = ArCoreNode(
@@ -254,6 +277,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
       currentItemImg = newImg;
       _canPlace = true;
     });
+    await _updateItemDimensions(newImg);
   }
 
   @override
