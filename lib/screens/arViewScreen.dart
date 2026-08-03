@@ -40,6 +40,11 @@ class _ARViewScreenState extends State<ARViewScreen> {
 
   vector.Vector3? _initialScale;
 
+  // Adjustments for the selected node
+  double _currentTilt = 0.0;
+  double _currentWidthScale = 1.0;
+  bool _showAdjustmentPanel = false;
+
   @override
   void initState() {
     super.initState();
@@ -58,10 +63,31 @@ Future<void> _updateItemDimensions(String assetPath) async {
   });
 }
 
-// iOS Handlers
+  // iOS Handlers
   void whenARKitViewCreated(ARKitController controller) {
     arKitController = controller;
     arKitController!.onARTap = _onARTap;
+    arKitController!.onNodeTap = (names) {
+      if (names.isNotEmpty) {
+        final name = names.first;
+        if (nodes.containsKey(name)) {
+          setState(() {
+            selectedNodeName = name;
+            _showAdjustmentPanel = true;
+            // Initialize adjustments from current node state with safety clamping
+            _currentTilt = nodes[name]!.eulerAngles.x.clamp(-math.pi / 4, math.pi / 4);
+            
+            final s = nodes[name]!.scale;
+            if (s.y != 0) {
+              _currentWidthScale = (s.x / s.y).clamp(0.2, 2.0);
+            } else {
+              _currentWidthScale = 1.0;
+            }
+          });
+          log('Selected iOS node: $name');
+        }
+      }
+    };
     arKitController!.onNodePinch = (pinch) => _onPinchHandler(pinch);
     arKitController!.onNodePan = (pan) => _onPanHandler(pan);
     arKitController!.onNodeRotation = (rotation) => _onRotationHandler(rotation);
@@ -115,14 +141,7 @@ Future<void> _updateItemDimensions(String assetPath) async {
   }
 
   void _onRotationHandler(List<ARKitNodeRotationResult> rotation) {
-    for (final r in rotation) {
-      final node = nodes[r.nodeName];
-      if (node != null) {
-        // Apply rotation to the specific node
-        final newRotation = node.eulerAngles + vector.Vector3(0, r.rotation, 0);
-        node.eulerAngles = newRotation;
-      }
-    }
+    // Rotation gesture disabled per user request
   }
 
   void _onPanHandler(List<ARKitNodePanResult> pan) {
@@ -202,8 +221,19 @@ Future<void> _updateItemDimensions(String assetPath) async {
       if (arCoreNodes.containsKey(name)) {
         setState(() {
           selectedNodeName = name;
+          _showAdjustmentPanel = true;
+          // For Android, extracting current tilt from Quaternion is complex, 
+          // so we'll just reset or track locally.
+          _currentTilt = 0.0; 
+          
+          final s = arCoreNodes[name]!.scale?.value;
+          if (s != null && s.y != 0) {
+            _currentWidthScale = (s.x / s.y).clamp(0.2, 2.0);
+          } else {
+            _currentWidthScale = 1.0;
+          }
         });
-        log('Selected node: $name');
+        log('Selected Android node: $name');
       }
     };
   }
@@ -215,7 +245,50 @@ Future<void> _updateItemDimensions(String assetPath) async {
       log('Removed node: $selectedNodeName');
       setState(() {
         selectedNodeName = null;
+        _showAdjustmentPanel = false;
       });
+    }
+  }
+
+  void _applyTilt(double tiltAngle) {
+    if (selectedNodeName == null) return;
+    setState(() {
+      _currentTilt = tiltAngle;
+    });
+
+    if (Platform.isIOS && nodes.containsKey(selectedNodeName)) {
+      final node = nodes[selectedNodeName];
+      if (node != null) {
+        node.eulerAngles = vector.Vector3(tiltAngle, node.eulerAngles.y, node.eulerAngles.z);
+      }
+    } else if (Platform.isAndroid && arCoreNodes.containsKey(selectedNodeName)) {
+      final node = arCoreNodes[selectedNodeName];
+      if (node != null) {
+        // Compose rotation: Use a base Y rotation (facing camera) + new X Tilt
+        final qX = vector.Quaternion.axisAngle(vector.Vector3(1, 0, 0), tiltAngle);
+        node.rotation?.value = vector.Vector4(qX.x, qX.y, qX.z, qX.w);
+      }
+    }
+  }
+
+  void _applyWidthScale(double widthScale) {
+    if (selectedNodeName == null) return;
+    setState(() {
+      _currentWidthScale = widthScale;
+    });
+
+    if (Platform.isIOS && nodes.containsKey(selectedNodeName)) {
+      final node = nodes[selectedNodeName];
+      if (node != null) {
+        // Adjust x scale relative to y scale (the current uniform scale)
+        node.scale = vector.Vector3(node.scale.y * widthScale, node.scale.y, node.scale.z);
+      }
+    } else if (Platform.isAndroid && arCoreNodes.containsKey(selectedNodeName)) {
+      final node = arCoreNodes[selectedNodeName];
+      if (node != null) {
+        final currentScale = node.scale?.value ?? vector.Vector3.all(1.0);
+        node.scale?.value = vector.Vector3(currentScale.y * widthScale, currentScale.y, currentScale.z);
+      }
     }
   }
 
@@ -292,29 +365,75 @@ Future<void> _updateItemDimensions(String assetPath) async {
           ),
         ],
       ),
-      body: Platform.isAndroid
-          ? GestureDetector(
-              onLongPress: _handleLongPressAndroid,
-              child: ArCoreView(
-                onArCoreViewCreated: _onArCoreViewCreated,
-                enableTapRecognizer: true,
-              ),
-            )
-          : LayoutBuilder(
-              builder: (context, constraints) {
-                return GestureDetector(
-                  onLongPressStart: (details) => _handleLongPressIOS(details, constraints),
-                  child: ARKitSceneView(
-                    onARKitViewCreated: whenARKitViewCreated,
-                    enablePinchRecognizer: true,
-                    enablePanRecognizer: true,
+      body: Stack(
+        children: [
+          Platform.isAndroid
+              ? GestureDetector(
+                  onLongPress: _handleLongPressAndroid,
+                  child: ArCoreView(
+                    onArCoreViewCreated: _onArCoreViewCreated,
                     enableTapRecognizer: true,
-                    enableRotationRecognizer: false,
-                    //showFeaturePoints: true,
                   ),
-                );
-              },
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    return GestureDetector(
+                      onLongPressStart: (details) => _handleLongPressIOS(details, constraints),
+                      child: ARKitSceneView(
+                        onARKitViewCreated: whenARKitViewCreated,
+                        enablePinchRecognizer: true,
+                        enablePanRecognizer: true,
+                        enableTapRecognizer: true,
+                        enableRotationRecognizer: false,
+                      ),
+                    );
+                  },
+                ),
+          if (_showAdjustmentPanel && selectedNodeName != null)
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.9),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 10)],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text("Adjust Selection", style: TextStyle(fontWeight: FontWeight.bold)),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => setState(() => _showAdjustmentPanel = false),
+                        )
+                      ],
+                    ),
+                    const Text("Tilt (Angle)"),
+                    Slider(
+                      value: _currentTilt,
+                      min: -math.pi / 4, // 45 degrees tilt
+                      max: math.pi / 4,
+                      onChanged: _applyTilt,
+                    ),
+                    const Text("Width (Narrower/Wider)"),
+                    Slider(
+                      value: _currentWidthScale,
+                      min: 0.2,
+                      max: 2.0,
+                      onChanged: _applyWidthScale,
+                    ),
+                  ],
+                ),
+              ),
             ),
+        ],
+      ),
     );
   }
 
