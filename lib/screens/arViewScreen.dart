@@ -39,6 +39,9 @@ class _ARViewScreenState extends State<ARViewScreen> {
   String? selectedNodeName;
 
   vector.Vector3? _initialScale;
+  Map<String, vector.Vector3> _panStartNodePos = {};
+  Map<String, vector.Vector2> _panStartGesturePos = {};
+  Map<String, vector.Vector3> _pinchStartNodeScale = {};
 
   // Adjustments for the selected node
   double _currentTilt = 0.0;
@@ -132,10 +135,25 @@ Future<void> _updateItemDimensions(String assetPath) async {
   }
 
   void _onPinchHandler(List<ARKitNodePinchResult> pinch) {
+    if (pinch.isEmpty) {
+      _pinchStartNodeScale.clear();
+      return;
+    }
+
     for (final p in pinch) {
-      final node = nodes[p.nodeName];
+      final nodeName = p.nodeName;
+      if (nodeName == null) continue;
+
+      final node = nodes[nodeName];
       if (node != null) {
-        node.scale = vector.Vector3.all(p.scale);
+        if (!_pinchStartNodeScale.containsKey(nodeName)) {
+          // Store the scale at the moment the pinch starts
+          _pinchStartNodeScale[nodeName] = node.scale;
+        }
+
+        // Apply scale multiplicatively relative to the start of the gesture
+        final startScale = _pinchStartNodeScale[nodeName]!;
+        node.scale = startScale * p.scale;
       }
     }
   }
@@ -145,18 +163,43 @@ Future<void> _updateItemDimensions(String assetPath) async {
   }
 
   void _onPanHandler(List<ARKitNodePanResult> pan) {
+    if (pan.isEmpty) {
+      _panStartNodePos.clear();
+      _panStartGesturePos.clear();
+      return;
+    }
+
+    // Cleanup nodes that are no longer being panned
+    final currentPanNames = pan.map((p) => p.nodeName).toSet();
+    _panStartNodePos.removeWhere((key, _) => !currentPanNames.contains(key));
+    _panStartGesturePos.removeWhere((key, _) => !currentPanNames.contains(key));
+
     for (final p in pan) {
-      final node = nodes[p.nodeName];
+      final nodeName = p.nodeName;
+      if (nodeName == null) continue;
+      
+      final node = nodes[nodeName];
       if (node != null) {
-        // Basic translation based on pan
-        // Vector2 translation has x and y. 
-        // We map y to the z-axis (depth) for movement in AR space.
-        final oldPos = node.position;
-        node.position = vector.Vector3(
-          oldPos.x + p.translation.x * 0.0001,
-          oldPos.y - p.translation.y * 0.0001,
-          oldPos.z ,
-        );
+        if (!_panStartNodePos.containsKey(nodeName)) {
+          // Gesture Start: Capture initial positions
+          _panStartNodePos[nodeName] = node.position;
+          _panStartGesturePos[nodeName] = p.translation;
+        } else {
+          // Gesture Ongoing: Calculate absolute translation from start
+          final startGesturePos = _panStartGesturePos[nodeName]!;
+          final startNodePos = _panStartNodePos[nodeName]!;
+
+          final totalDeltaX = p.translation.x - startGesturePos.x;
+          final totalDeltaY = p.translation.y - startGesturePos.y;
+
+          // Apply total delta to the starting position for perfect stability
+          // Sensitivity increased to 0.001 for natural movement speed
+          node.position = vector.Vector3(
+            startNodePos.x + totalDeltaX * 0.001,
+            startNodePos.y - totalDeltaY * 0.001,
+            startNodePos.z,
+          );
+        }
       }
     }
   }
