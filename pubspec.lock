@@ -37,10 +37,10 @@ packages:
     dependency: "direct main"
     description:
       name: arkit_plugin
-      sha256: "13a4bc47290ccd2d96df5bc2d2f04e7f7f513f3e6bdbdd589c80a972c260acc8"
+      sha256: bdeee51f11011fe85e98dc0aee80212f213fd805d7e33ab719fbb000fc964c77
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.0"
+    version: "1.5.0"
   async:
     dependency: transitive
     description:

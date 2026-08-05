@@ -38,7 +38,7 @@ dependencies:
   vector_math: ^2.2.0
   meta: ^1.16.0
   json_annotation: ^4.9.0
-  arkit_plugin: ^1.2.1
+  arkit_plugin: ^1.5.0
   arcore_flutter_plus: ^1.0.2
 
 dev_dependencies:
