@@ -27,6 +27,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
   bool _canPlace = true;
   double _imgWidth = 1.0;
   double _imgHeight = 1.0;
+  bool _isLoading = true;
 
 
   // iOS
@@ -52,18 +53,30 @@ class _ARViewScreenState extends State<ARViewScreen> {
   void initState() {
     super.initState();
     currentItemImg = widget.itemImg;
-    _updateItemDimensions(currentItemImg);
+    _updateItemDimensions(currentItemImg, shouldWait: true);
   }
 
-Future<void> _updateItemDimensions(String assetPath) async {
+Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) async {
+  setState(() {
+    _isLoading = true;
+  });
   final ByteData data = await rootBundle.load(assetPath);
   final Uint8List bytes = data.buffer.asUint8List();
   final ui.Codec codec = await ui.instantiateImageCodec(bytes);
   final ui.FrameInfo fi = await codec.getNextFrame();
-  setState(() {
-    _imgWidth = fi.image.width.toDouble();
-    _imgHeight = fi.image.height.toDouble();
-  });
+  
+  // Wait for 10 seconds only if requested (usually only for first entrance)
+  if (shouldWait) {
+    await Future.delayed(const Duration(seconds: 5));
+  }
+
+  if (mounted) {
+    setState(() {
+      _imgWidth = fi.image.width.toDouble();
+      _imgHeight = fi.image.height.toDouble();
+      _isLoading = false;
+    });
+  }
 }
 
   // iOS Handlers
@@ -205,7 +218,7 @@ Future<void> _updateItemDimensions(String assetPath) async {
   }
 
   void _onARTap(List<ARKitTestResult> ar) {
-    if (!_canPlace) return;
+    if (!_canPlace || _isLoading) return;
 
     final point = ar.firstWhere(
       (o) => o.type == ARKitHitTestResultType.featurePoint,
@@ -336,7 +349,7 @@ Future<void> _updateItemDimensions(String assetPath) async {
   }
 
   Future<void> _handleOnPlaneTap(List<ArCoreHitTestResult> hits) async {
-    if (!_canPlace) return;
+    if (!_canPlace || _isLoading) return;
 
     if (hits.isNotEmpty) {
       final hit = hits.first;
@@ -472,6 +485,18 @@ Future<void> _updateItemDimensions(String assetPath) async {
                       onChanged: _applyWidthScale,
                     ),
                   ],
+                ),
+              ),
+            ),
+          if (_isLoading)
+            Positioned.fill(
+              child: Opacity(
+                opacity: 0.4,
+                child: Container(
+                  color: Colors.black,
+                  child: const Center(
+                    child: CircularProgressIndicator(color: Colors.white),
+                  ),
                 ),
               ),
             ),

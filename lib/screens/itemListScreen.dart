@@ -50,7 +50,7 @@ class _ItemListScreenState extends State<ItemListScreen> {
                     style: TextStyle(fontSize: 48, color: Colors.white),
                   ),
                   Text(
-                    'Furniture',
+                    'Proposal',
                     style: TextStyle(
                         fontSize: 38,
                         color: Colors.white,
