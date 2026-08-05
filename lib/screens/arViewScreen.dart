@@ -45,7 +45,8 @@ class _ARViewScreenState extends State<ARViewScreen> {
   Map<String, vector.Vector3> _pinchStartNodeScale = {};
 
   // Adjustments for the selected node
-  double _currentTilt = 0.0;
+  double _currentTiltHorizontal = 0.0;
+  double _currentTiltVertical = 0.0;
   double _currentWidthScale = 1.0;
   bool _showAdjustmentPanel = false;
 
@@ -91,7 +92,8 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
             selectedNodeName = name;
             _showAdjustmentPanel = true;
             // Initialize adjustments from current node state with safety clamping
-            _currentTilt = nodes[name]!.eulerAngles.x.clamp(-math.pi / 4, math.pi / 4);
+            _currentTiltHorizontal = nodes[name]!.eulerAngles.y.clamp(-math.pi / 2, math.pi / 2);
+            _currentTiltVertical = nodes[name]!.eulerAngles.x.clamp(-math.pi / 4, math.pi / 4);
             
             final s = nodes[name]!.scale;
             if (s.y != 0) {
@@ -280,7 +282,8 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
           _showAdjustmentPanel = true;
           // For Android, extracting current tilt from Quaternion is complex, 
           // so we'll just reset or track locally.
-          _currentTilt = 0.0; 
+          _currentTiltHorizontal = 0.0; 
+          _currentTiltVertical = 0.0;
           
           final s = arCoreNodes[name]!.scale?.value;
           if (s != null && s.y != 0) {
@@ -306,23 +309,48 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
     }
   }
 
-  void _applyTilt(double tiltAngle) {
+  void _applyTiltHorizontal(double tiltAngle) {
     if (selectedNodeName == null) return;
     setState(() {
-      _currentTilt = tiltAngle;
+      _currentTiltHorizontal = tiltAngle;
     });
 
     if (Platform.isIOS && nodes.containsKey(selectedNodeName)) {
       final node = nodes[selectedNodeName];
       if (node != null) {
-        node.eulerAngles = vector.Vector3(tiltAngle, node.eulerAngles.y, node.eulerAngles.z);
+        node.eulerAngles = vector.Vector3(_currentTiltVertical, tiltAngle, node.eulerAngles.z);
       }
     } else if (Platform.isAndroid && arCoreNodes.containsKey(selectedNodeName)) {
       final node = arCoreNodes[selectedNodeName];
       if (node != null) {
-        // Compose rotation: Use a base Y rotation (facing camera) + new X Tilt
+        // Compose rotation: Y (Horizontal) * X (Vertical)
+        final qY = vector.Quaternion.axisAngle(vector.Vector3(0, 1, 0), tiltAngle);
+        final qX = vector.Quaternion.axisAngle(vector.Vector3(1, 0, 0), _currentTiltVertical);
+        final q = qY * qX;
+        node.rotation?.value = vector.Vector4(q.x, q.y, q.z, q.w);
+      }
+    }
+  }
+
+  void _applyTiltVertical(double tiltAngle) {
+    if (selectedNodeName == null) return;
+    setState(() {
+      _currentTiltVertical = tiltAngle;
+    });
+
+    if (Platform.isIOS && nodes.containsKey(selectedNodeName)) {
+      final node = nodes[selectedNodeName];
+      if (node != null) {
+        node.eulerAngles = vector.Vector3(tiltAngle, _currentTiltHorizontal, node.eulerAngles.z);
+      }
+    } else if (Platform.isAndroid && arCoreNodes.containsKey(selectedNodeName)) {
+      final node = arCoreNodes[selectedNodeName];
+      if (node != null) {
+        // Compose rotation: Y (Horizontal) * X (Vertical)
+        final qY = vector.Quaternion.axisAngle(vector.Vector3(0, 1, 0), _currentTiltHorizontal);
         final qX = vector.Quaternion.axisAngle(vector.Vector3(1, 0, 0), tiltAngle);
-        node.rotation?.value = vector.Vector4(qX.x, qX.y, qX.z, qX.w);
+        final q = qY * qX;
+        node.rotation?.value = vector.Vector4(q.x, q.y, q.z, q.w);
       }
     }
   }
@@ -405,6 +433,11 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
     setState(() {
       currentItemImg = newImg;
       _canPlace = true;
+      // Reset adjustments for the new item to ensure a fresh "good" start
+      _currentTiltHorizontal = 0.0;
+      _currentTiltVertical = 0.0;
+      _currentWidthScale = 1.0;
+      _showAdjustmentPanel = false;
     });
     await _updateItemDimensions(newImg);
   }
@@ -453,7 +486,7 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
               child: Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.9),
+                  color: Colors.white.withOpacity(0.5),
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
                   boxShadow: [BoxShadow(color: Colors.black26, blurRadius: 10)],
                 ),
@@ -470,12 +503,19 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
                         )
                       ],
                     ),
-                    const Text("Tilt (Angle)"),
+                    const Text("Tilt Horizontal (Angle)"),
                     Slider(
-                      value: _currentTilt,
-                      min: -math.pi / 4, // 45 degrees tilt
+                      value: _currentTiltHorizontal,
+                      min: -math.pi / 2, // 90 degrees horizontal tilt
+                      max: math.pi / 2,
+                      onChanged: _applyTiltHorizontal,
+                    ),
+                    const Text("Tilt Vertical (Angle)"),
+                    Slider(
+                      value: _currentTiltVertical,
+                      min: -math.pi / 4, // 45 degrees vertical tilt
                       max: math.pi / 4,
-                      onChanged: _applyTilt,
+                      onChanged: _applyTiltVertical,
                     ),
                     const Text("Width (Narrower/Wider)"),
                     Slider(
