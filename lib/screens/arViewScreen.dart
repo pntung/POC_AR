@@ -42,6 +42,7 @@ class _ARViewScreenState extends State<ARViewScreen> {
   vector.Vector3? _initialScale;
   Map<String, vector.Vector3> _panStartNodePos = {};
   Map<String, vector.Vector2> _panStartGesturePos = {};
+  Map<String, vector.Matrix4> _panStartCameraTransform = {};
   Map<String, vector.Vector3> _pinchStartNodeScale = {};
 
   // Adjustments for the selected node
@@ -177,10 +178,11 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
     // Rotation gesture disabled per user request
   }
 
-  void _onPanHandler(List<ARKitNodePanResult> pan) {
+  void _onPanHandler(List<ARKitNodePanResult> pan) async {
     if (pan.isEmpty) {
       _panStartNodePos.clear();
       _panStartGesturePos.clear();
+      _panStartCameraTransform.clear();
       return;
     }
 
@@ -188,6 +190,7 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
     final currentPanNames = pan.map((p) => p.nodeName).toSet();
     _panStartNodePos.removeWhere((key, _) => !currentPanNames.contains(key));
     _panStartGesturePos.removeWhere((key, _) => !currentPanNames.contains(key));
+    _panStartCameraTransform.removeWhere((key, _) => !currentPanNames.contains(key));
 
     for (final p in pan) {
       final nodeName = p.nodeName;
@@ -196,24 +199,56 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
       final node = nodes[nodeName];
       if (node != null) {
         if (!_panStartNodePos.containsKey(nodeName)) {
-          // Gesture Start: Capture initial positions
+          // Gesture Start: Capture initial positions and CAMERA perspective
           _panStartNodePos[nodeName] = node.position;
           _panStartGesturePos[nodeName] = p.translation;
+          
+          if (arKitController != null) {
+            final camTransform = await arKitController!.pointOfViewTransform();
+            if (camTransform != null) {
+              _panStartCameraTransform[nodeName] = camTransform;
+            }
+          }
         } else {
           // Gesture Ongoing: Calculate absolute translation from start
           final startGesturePos = _panStartGesturePos[nodeName]!;
           final startNodePos = _panStartNodePos[nodeName]!;
+          final camTransform = _panStartCameraTransform[nodeName];
 
           final totalDeltaX = p.translation.x - startGesturePos.x;
           final totalDeltaY = p.translation.y - startGesturePos.y;
 
-          // Apply total delta to the starting position for perfect stability
-          // Sensitivity increased to 0.001 for natural movement speed
-          node.position = vector.Vector3(
-            startNodePos.x + totalDeltaX * 0.001,
-            startNodePos.y - totalDeltaY * 0.001,
-            startNodePos.z,
-          );
+          // Sensitivity set to 0.005 (best for mid-range placement e.g. 5-10m)
+          final double sensitivity = 0.005;
+
+          if (camTransform != null) {
+            // Camera-Relative Movement Logic:
+            // Extract "Right" and "Up" vectors from the camera matrix
+            final right = vector.Vector3(
+              camTransform.storage[0], 
+              camTransform.storage[1], 
+              camTransform.storage[2]
+            );
+            final up = vector.Vector3(
+              camTransform.storage[4], 
+              camTransform.storage[5], 
+              camTransform.storage[6]
+            );
+
+            // Calculate movement vector in WORLD space relative to CAMERA view
+            final moveRight = right * (totalDeltaX * sensitivity);
+            final moveUp = up * (-totalDeltaY * sensitivity); // Negative because Y screen is inverted to 3D world up
+
+            // Apply movement to the starting position
+            node.position = startNodePos + moveRight + moveUp;
+          } else {
+            // Fallback to world-fixed movement if camera info is missing
+            node.position = vector.Vector3(
+              startNodePos.x + totalDeltaX * sensitivity,
+              startNodePos.y - totalDeltaY * sensitivity,
+              startNodePos.z,
+            );
+          }
         }
       }
     }
@@ -241,10 +276,9 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
       diffuse: ARKitMaterialProperty.image(currentItemImg),
     );
 
-    // Initial size: 0.2m (20cm) base width
-    final double aspectRatio = _imgHeight / _imgWidth;
-    final double boxWidth = 0.2;
-    final double boxHeight = 0.2 * aspectRatio;
+    // Calculate physical size: 1 pixel = 1 millimeter
+    final double boxWidth = _imgWidth / 1000.0;
+    final double boxHeight = _imgHeight / 1000.0;
 
 
     final box = ARKitBox(
@@ -386,14 +420,16 @@ Future<void> _updateItemDimensions(String assetPath, {bool shouldWait = false}) 
       final ByteData data = await rootBundle.load(currentItemImg);
       final Uint8List bytes = data.buffer.asUint8List();
 
-      final arCoreImage = ArCoreImage(
-        bytes: bytes,
-        width: 20, // 20cm base width
-        height: (20 * (_imgHeight / _imgWidth)).toInt(),
-      );
+      // Calculate physical size: 1 pixel = 1 millimeter (ArCore uses centimeters)
+      final double imageWidth = _imgWidth / 10.0;
+      final double imageHeight = _imgHeight / 10.0;
 
       final node = ArCoreNode(
-        image: arCoreImage,
+        image: ArCoreImage(
+          bytes: bytes,
+          width: imageWidth.toInt(),
+          height: imageHeight.toInt(),
+        ),
         position: position,
         rotation: hit.pose.rotation,
       );
